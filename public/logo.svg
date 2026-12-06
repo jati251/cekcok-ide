@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" fill="none">
+  <!-- Cekcok Suite Flat Pitch-Black Tile -->
+  <rect x="0" y="0" width="1024" height="1024" rx="224" fill="#050507" />
+
+  <!-- Cekcok IDE: Bold Geometric Terminal Chevron '>' (White) + Emerald Cursor Block '_' (#00D26A) -->
+  <polygon
+    points="214,264 344,264 568,512 344,760 214,760 438,512"
+    fill="#FFFFFF"
+  />
+  <!-- Bold Emerald code cursor bar -->
+  <rect x="528" y="646" width="296" height="114" fill="#00D26A" />
+</svg>

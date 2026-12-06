@@ -7,8 +7,8 @@
   --color-ide-border: #333333;
   --color-ide-text: #cccccc;
   --color-ide-muted: #888888;
-  --color-ide-accent: #007acc;
-  --color-ide-accent-hover: #005f9e;
+  --color-ide-accent: #00d26a;
+  --color-ide-accent-hover: #00b359;
 }
 
 @layer base {
