@@ -92,7 +92,9 @@ export const App: React.FC = () => {
     window.addEventListener('drop', handleDrop)
 
     let unlistenDrop: (() => void) | undefined
+    let isCancelled = false
     import('@tauri-apps/api/event').then(({ listen }) => {
+      if (isCancelled) return
       listen<{ paths: string[] }>('tauri://drop', async (event) => {
         const { currentDir, refreshDirectory } = useIDEStore.getState()
         if (!currentDir) return
@@ -104,7 +106,7 @@ export const App: React.FC = () => {
           for (const sourcePath of paths) {
             const fileName = sourcePath.split(/[/\\]/).pop() || ''
             const targetPath = `${currentDir}/${fileName}`
-            
+
             // We use copy_path for drops to avoid moving original files by accident
             await safeInvoke('copy_path', { sourcePath, targetPath })
           }
@@ -114,12 +116,17 @@ export const App: React.FC = () => {
           console.error('Drop error:', err)
           toast.error(`Failed to process dropped files: ${err}`)
         }
-      }).then(unlisten => {
-        unlistenDrop = unlisten
+      }).then((unlisten) => {
+        if (isCancelled) {
+          unlisten()
+        } else {
+          unlistenDrop = unlisten
+        }
       })
     })
 
     return () => {
+      isCancelled = true
       window.removeEventListener('dragover', handleDragOver)
       window.removeEventListener('drop', handleDrop)
       if (unlistenDrop) unlistenDrop()

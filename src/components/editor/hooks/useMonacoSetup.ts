@@ -4,20 +4,43 @@ import { registerMonacoJavaProviders } from '@/utils/monacoJava'
 import { useIDEStore, FileNode } from '@/store/useIDEStore'
 import { DiagnosticItem } from '@/types/panel'
 
+interface Disposable {
+  dispose: () => void
+}
+
 export const useMonacoSetup = (
   activeFile: FileNode | null,
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  editorInstanceRef: React.MutableRefObject<any>
+  editorInstanceRef: React.MutableRefObject<any>,
+  onBeforeSave?: () => void
 ) => {
-  const { saveFile, setDiagnostics } = useIDEStore()
   const activeFileRef = useRef(activeFile)
+  const onBeforeSaveRef = useRef(onBeforeSave)
+  const disposablesRef = useRef<Disposable[]>([])
 
   useEffect(() => {
     activeFileRef.current = activeFile
   }, [activeFile])
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  useEffect(() => {
+    onBeforeSaveRef.current = onBeforeSave
+  }, [onBeforeSave])
+
+  useEffect(() => {
+    return () => {
+      for (const d of disposablesRef.current) {
+        d.dispose()
+      }
+      disposablesRef.current = []
+    }
+  }, [])
+
   const handleEditorMount = useCallback((editor: any, monaco: any) => {
+    // Clean up any previous listeners if remounted
+    for (const d of disposablesRef.current) {
+      d.dispose()
+    }
+    disposablesRef.current = []
+
     editorInstanceRef.current = editor
     registerMonacoThemes(monaco)
     registerMonacoJavaProviders(monaco)
@@ -44,13 +67,14 @@ export const useMonacoSetup = (
       )
     }
 
-    editor.onDidChangeCursorPosition(broadcastCursor)
-    editor.onDidChangeCursorSelection(broadcastCursor)
-    // Initial broadcast
+    const posDisp = editor.onDidChangeCursorPosition(broadcastCursor)
+    const selDisp = editor.onDidChangeCursorSelection(broadcastCursor)
+    if (posDisp) disposablesRef.current.push(posDisp)
+    if (selDisp) disposablesRef.current.push(selDisp)
     broadcastCursor()
 
     // Configure TypeScript to support React/JSX and suppress false-positive missing module errors
-    if (monaco.languages.typescript && monaco.languages.typescript.typescriptDefaults) {
+    if (monaco.languages.typescript?.typescriptDefaults) {
       monaco.languages.typescript.typescriptDefaults.setCompilerOptions({
         target: monaco.languages.typescript.ScriptTarget.Latest,
         allowNonTsExtensions: true,
@@ -72,9 +96,8 @@ export const useMonacoSetup = (
 
     // Sync Monaco real-time error & warning markers with Problems panel and Status Bar
     if (monaco.editor?.onDidChangeMarkers) {
-      monaco.editor.onDidChangeMarkers(() => {
+      const markerDisp = monaco.editor.onDidChangeMarkers(() => {
         const allMarkers = monaco.editor.getModelMarkers({})
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const items: DiagnosticItem[] = allMarkers.map((m: any) => ({
           id: `${m.resource.toString()}-${m.startLineNumber}-${m.startColumn}-${m.message}`,
           file: m.resource.path || m.resource.fsPath || m.resource.toString(),
@@ -84,16 +107,18 @@ export const useMonacoSetup = (
           col: m.startColumn,
           source: m.source || 'monaco',
         }))
-        setDiagnostics(items)
+        useIDEStore.getState().setDiagnostics(items)
       })
+      if (markerDisp) disposablesRef.current.push(markerDisp)
     }
 
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
+      onBeforeSaveRef.current?.()
       if (activeFileRef.current) {
-        saveFile(activeFileRef.current.path)
+        useIDEStore.getState().saveFile(activeFileRef.current.path)
       }
     })
-  }, [editorInstanceRef, saveFile, setDiagnostics])
+  }, [editorInstanceRef])
 
   return { handleEditorMount }
 }

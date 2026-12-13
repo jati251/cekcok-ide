@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::process::Command;
+use std::process::{Command, Output};
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct GitFileChange {
@@ -17,254 +17,286 @@ pub struct GitStatusResult {
     pub behind: usize,
 }
 
-#[tauri::command]
-pub fn git_get_status(cwd: &str) -> Result<GitStatusResult, String> {
-    let output = Command::new("git")
+fn run_git(cwd: &str, args: &[&str]) -> Result<Output, String> {
+    Command::new("git")
         .current_dir(cwd)
-        .args(["status", "--porcelain=v1", "-b"])
+        .args(args)
         .output()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())
+}
 
-    if !output.status.success() {
-        return Ok(GitStatusResult {
-            is_repo: false,
-            branch: "".to_string(),
-            staged: Vec::new(),
-            unstaged: Vec::new(),
-            ahead: 0,
-            behind: 0,
-        });
-    }
+#[tauri::command]
+pub async fn git_get_status(cwd: String) -> Result<GitStatusResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let output = run_git(&cwd, &["status", "--porcelain=v1", "-b"])?;
 
-    let out_str = String::from_utf8_lossy(&output.stdout);
-    let mut branch = "main".to_string();
-    let mut ahead = 0;
-    let mut behind = 0;
-    let mut staged = Vec::new();
-    let mut unstaged = Vec::new();
-
-    for line in out_str.lines() {
-        if line.starts_with("##") {
-            let b_info = &line[3..];
-            if let Some(pos) = b_info.find("...") {
-                branch = b_info[..pos].to_string();
-                if let Some(ahead_pos) = b_info.find("ahead ") {
-                    let num_str: String = b_info[ahead_pos + 6..]
-                        .chars()
-                        .take_while(|c| c.is_ascii_digit())
-                        .collect();
-                    ahead = num_str.parse().unwrap_or(0);
-                }
-                if let Some(behind_pos) = b_info.find("behind ") {
-                    let num_str: String = b_info[behind_pos + 7..]
-                        .chars()
-                        .take_while(|c| c.is_ascii_digit())
-                        .collect();
-                    behind = num_str.parse().unwrap_or(0);
-                }
-            } else {
-                branch = b_info.split_whitespace().next().unwrap_or("main").to_string();
-            }
-            continue;
-        }
-
-        if line.len() < 3 {
-            continue;
-        }
-
-        let chars: Vec<char> = line.chars().collect();
-        let x = chars[0];
-        let y = chars[1];
-        let file_path = line[3..].trim().to_string();
-
-        if x == '?' && y == '?' {
-            unstaged.push(GitFileChange {
-                path: file_path,
-                status: "U".to_string(),
+        if !output.status.success() {
+            return Ok(GitStatusResult {
+                is_repo: false,
+                branch: String::new(),
+                staged: Vec::new(),
+                unstaged: Vec::new(),
+                ahead: 0,
+                behind: 0,
             });
-        } else {
-            if x != ' ' && x != '?' {
-                staged.push(GitFileChange {
-                    path: file_path.clone(),
-                    status: x.to_string(),
-                });
+        }
+
+        let out_str = String::from_utf8_lossy(&output.stdout);
+        let mut branch = "main".to_string();
+        let mut ahead = 0;
+        let mut behind = 0;
+        let mut staged = Vec::new();
+        let mut unstaged = Vec::new();
+
+        for line in out_str.lines() {
+            if let Some(b_info) = line.strip_prefix("## ") {
+                if let Some(pos) = b_info.find("...") {
+                    branch = b_info[..pos].to_string();
+                    if let Some(ahead_pos) = b_info.find("ahead ") {
+                        let num_str: String = b_info[ahead_pos + 6..]
+                            .chars()
+                            .take_while(|c| c.is_ascii_digit())
+                            .collect();
+                        ahead = num_str.parse().unwrap_or(0);
+                    }
+                    if let Some(behind_pos) = b_info.find("behind ") {
+                        let num_str: String = b_info[behind_pos + 7..]
+                            .chars()
+                            .take_while(|c| c.is_ascii_digit())
+                            .collect();
+                        behind = num_str.parse().unwrap_or(0);
+                    }
+                } else {
+                    branch = b_info
+                        .split_whitespace()
+                        .next()
+                        .unwrap_or("main")
+                        .to_string();
+                }
+                continue;
             }
-            if y != ' ' && y != '?' {
+
+            let mut chars = line.chars();
+            let (Some(x), Some(y)) = (chars.next(), chars.next()) else {
+                continue;
+            };
+            let Some(rest) = line.get(3..) else {
+                continue;
+            };
+            let file_path = rest.trim().to_string();
+            if file_path.is_empty() {
+                continue;
+            }
+
+            if x == '?' && y == '?' {
                 unstaged.push(GitFileChange {
                     path: file_path,
-                    status: y.to_string(),
+                    status: "U".to_string(),
                 });
+            } else {
+                if x != ' ' && x != '?' {
+                    staged.push(GitFileChange {
+                        path: file_path.clone(),
+                        status: x.to_string(),
+                    });
+                }
+                if y != ' ' && y != '?' {
+                    unstaged.push(GitFileChange {
+                        path: file_path,
+                        status: y.to_string(),
+                    });
+                }
             }
         }
-    }
 
-    Ok(GitStatusResult {
-        is_repo: true,
-        branch,
-        staged,
-        unstaged,
-        ahead,
-        behind,
+        Ok(GitStatusResult {
+            is_repo: true,
+            branch,
+            staged,
+            unstaged,
+            ahead,
+            behind,
+        })
     })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn git_stage(cwd: &str, files: Vec<String>) -> Result<String, String> {
-    let mut cmd = Command::new("git");
-    cmd.current_dir(cwd);
-    if files.is_empty() || (files.len() == 1 && files[0] == ".") {
-        cmd.args(["add", "-A"]);
-    } else {
-        cmd.arg("add").arg("--").args(&files);
-    }
-    let output = cmd.output().map_err(|e| e.to_string())?;
-    if output.status.success() {
-        Ok("Staged successfully".to_string())
-    } else {
-        Err(String::from_utf8_lossy(&output.stderr).to_string())
-    }
+pub async fn git_stage(cwd: String, files: Vec<String>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut cmd = Command::new("git");
+        cmd.current_dir(&cwd);
+        if files.is_empty() || (files.len() == 1 && files[0] == ".") {
+            cmd.args(["add", "-A"]);
+        } else {
+            cmd.arg("add").arg("--").args(&files);
+        }
+        let output = cmd.output().map_err(|e| e.to_string())?;
+        if output.status.success() {
+            Ok("Staged successfully".to_string())
+        } else {
+            Err(String::from_utf8_lossy(&output.stderr).to_string())
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn git_unstage(cwd: &str, files: Vec<String>) -> Result<String, String> {
-    let mut cmd = Command::new("git");
-    cmd.current_dir(cwd);
-    if files.is_empty() || (files.len() == 1 && files[0] == ".") {
-        cmd.args(["restore", "--staged", "."]);
-    } else {
-        cmd.arg("restore").arg("--staged").arg("--").args(&files);
-    }
-    let output = cmd.output().map_err(|e| e.to_string())?;
-    if output.status.success() {
-        Ok("Unstaged successfully".to_string())
-    } else {
-        Err(String::from_utf8_lossy(&output.stderr).to_string())
-    }
+pub async fn git_unstage(cwd: String, files: Vec<String>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut cmd = Command::new("git");
+        cmd.current_dir(&cwd);
+        if files.is_empty() || (files.len() == 1 && files[0] == ".") {
+            cmd.args(["restore", "--staged", "."]);
+        } else {
+            cmd.arg("restore").arg("--staged").arg("--").args(&files);
+        }
+        let output = cmd.output().map_err(|e| e.to_string())?;
+        if output.status.success() {
+            Ok("Unstaged successfully".to_string())
+        } else {
+            Err(String::from_utf8_lossy(&output.stderr).to_string())
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn git_discard(cwd: &str, files: Vec<String>) -> Result<String, String> {
-    for f in &files {
-        let _ = Command::new("git")
-            .current_dir(cwd)
-            .args(["restore", "--", f])
-            .output();
-        let _ = Command::new("git")
-            .current_dir(cwd)
-            .args(["clean", "-fd", "--", f])
-            .output();
-    }
-    Ok("Discarded changes".to_string())
+pub async fn git_discard(cwd: String, files: Vec<String>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        for f in &files {
+            let _ = run_git(&cwd, &["restore", "--", f]);
+            let _ = run_git(&cwd, &["clean", "-fd", "--", f]);
+        }
+        Ok("Discarded changes".to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn git_commit(cwd: &str, message: &str) -> Result<String, String> {
-    let output = Command::new("git")
-        .current_dir(cwd)
-        .args(["commit", "-m", message])
-        .output()
-        .map_err(|e| e.to_string())?;
+pub async fn git_commit(cwd: String, message: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let output = run_git(&cwd, &["commit", "-m", &message])?;
 
-    if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).to_string())
-    } else {
-        Err(String::from_utf8_lossy(&output.stderr).to_string())
-    }
-}
-
-#[tauri::command]
-pub fn git_push(cwd: &str) -> Result<String, String> {
-    let output = Command::new("git")
-        .current_dir(cwd)
-        .arg("push")
-        .output()
-        .map_err(|e| e.to_string())?;
-
-    if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).to_string())
-    } else {
-        let err = String::from_utf8_lossy(&output.stderr).to_string();
-        if err.trim().is_empty() {
+        if output.status.success() {
             Ok(String::from_utf8_lossy(&output.stdout).to_string())
         } else {
-            Err(err)
+            Err(String::from_utf8_lossy(&output.stderr).to_string())
         }
-    }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn git_pull(cwd: &str) -> Result<String, String> {
-    let output = Command::new("git")
-        .current_dir(cwd)
-        .arg("pull")
-        .output()
-        .map_err(|e| e.to_string())?;
+pub async fn git_push(cwd: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let output = run_git(&cwd, &["push"])?;
 
-    if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).to_string())
-    } else {
-        Err(String::from_utf8_lossy(&output.stderr).to_string())
-    }
+        if output.status.success() {
+            Ok(String::from_utf8_lossy(&output.stdout).to_string())
+        } else {
+            let err = String::from_utf8_lossy(&output.stderr).to_string();
+            if err.trim().is_empty() {
+                Ok(String::from_utf8_lossy(&output.stdout).to_string())
+            } else {
+                Err(err)
+            }
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn git_log(cwd: &str, limit: Option<usize>) -> Result<Vec<String>, String> {
-    let limit_str = limit.unwrap_or(10).to_string();
-    let output = Command::new("git")
-        .current_dir(cwd)
-        .args(["log", &format!("-n{}", limit_str), "--pretty=format:%h - %s (%cr) <%an>"])
-        .output()
-        .map_err(|e| e.to_string())?;
+pub async fn git_pull(cwd: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let output = run_git(&cwd, &["pull"])?;
 
-    if output.status.success() {
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let logs = stdout.lines().map(|s| s.to_string()).collect();
-        Ok(logs)
-    } else {
-        Err(String::from_utf8_lossy(&output.stderr).to_string())
-    }
+        if output.status.success() {
+            Ok(String::from_utf8_lossy(&output.stdout).to_string())
+        } else {
+            Err(String::from_utf8_lossy(&output.stderr).to_string())
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn git_checkout_branch(cwd: &str, branch: &str, create: bool) -> Result<String, String> {
-    let mut args = vec!["checkout"];
-    if create {
-        args.push("-b");
-    }
-    args.push(branch);
+pub async fn git_log(cwd: String, limit: Option<usize>) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let limit_flag = format!("-n{}", limit.unwrap_or(10));
+        let output = run_git(
+            &cwd,
+            &["log", &limit_flag, "--pretty=format:%h - %s (%cr) <%an>"],
+        )?;
 
-    let output = Command::new("git")
-        .current_dir(cwd)
-        .args(&args)
-        .output()
-        .map_err(|e| e.to_string())?;
-
-    if output.status.success() || String::from_utf8_lossy(&output.stderr).contains("Switched to") {
-        Ok(format!("Switched to branch {}", branch))
-    } else {
-        Err(String::from_utf8_lossy(&output.stderr).to_string())
-    }
+        if output.status.success() {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            Ok(stdout.lines().map(|s| s.to_string()).collect())
+        } else {
+            Err(String::from_utf8_lossy(&output.stderr).to_string())
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn git_list_branches(cwd: &str) -> Result<Vec<String>, String> {
-    let output = Command::new("git")
-        .current_dir(cwd)
-        .args(["branch", "--format=%(refname:short)"])
-        .output()
-        .map_err(|e| e.to_string())?;
-
-    if output.status.success() {
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let branches: Vec<String> = stdout
-            .lines()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
-        Ok(branches)
-    } else {
-        Err(String::from_utf8_lossy(&output.stderr).to_string())
+pub async fn git_checkout_branch(
+    cwd: String,
+    branch: String,
+    create: bool,
+) -> Result<String, String> {
+    let trimmed = branch.trim().to_string();
+    if trimmed.is_empty() || trimmed.starts_with('-') {
+        return Err("Invalid branch name".to_string());
     }
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut args = vec!["checkout"];
+        if create {
+            args.push("-b");
+        }
+        args.push(&trimmed);
+
+        let output = run_git(&cwd, &args)?;
+        if output.status.success()
+            || String::from_utf8_lossy(&output.stderr).contains("Switched to")
+        {
+            Ok(format!("Switched to branch {}", trimmed))
+        } else {
+            Err(String::from_utf8_lossy(&output.stderr).to_string())
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn git_list_branches(cwd: String) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let output = run_git(&cwd, &["branch", "--format=%(refname:short)"])?;
+
+        if output.status.success() {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let branches: Vec<String> = stdout
+                .lines()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            Ok(branches)
+        } else {
+            Err(String::from_utf8_lossy(&output.stderr).to_string())
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -277,55 +309,58 @@ pub struct GitDiffData {
 }
 
 #[tauri::command]
-pub fn git_get_file_diff(cwd: &str, file: &str, staged: bool) -> Result<GitDiffData, String> {
-    let root = std::path::Path::new(cwd);
-    let target_path = std::path::Path::new(file);
+pub async fn git_get_file_diff(
+    cwd: String,
+    file: String,
+    staged: bool,
+) -> Result<GitDiffData, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = std::path::Path::new(&cwd);
+        let target_path = std::path::Path::new(&file);
 
-    let rel_path_buf = if target_path.is_absolute() {
-        target_path.strip_prefix(root).unwrap_or(target_path).to_path_buf()
-    } else {
-        target_path.to_path_buf()
-    };
-    let rel_git_path = rel_path_buf.to_string_lossy().replace('\\', "/");
-    let full_path = if target_path.is_absolute() {
-        target_path.to_path_buf()
-    } else {
-        root.join(target_path)
-    };
+        let rel_path_buf = if target_path.is_absolute() {
+            target_path
+                .strip_prefix(root)
+                .unwrap_or(target_path)
+                .to_path_buf()
+        } else {
+            target_path.to_path_buf()
+        };
+        let rel_git_path = rel_path_buf.to_string_lossy().replace('\\', "/");
+        let full_path = if target_path.is_absolute() {
+            target_path.to_path_buf()
+        } else {
+            root.join(target_path)
+        };
 
-    // 1. Get original content from git HEAD
-    let head_arg = format!("HEAD:{}", rel_git_path);
-    let head_output = Command::new("git")
-        .current_dir(cwd)
-        .args(["show", &head_arg])
-        .output();
-
-    let original_content = match head_output {
-        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).into_owned(),
-        _ => String::new(),
-    };
-
-    // 2. Get modified content (from index if staged, or working disk)
-    let modified_content = if staged {
-        let index_arg = format!(":{}", rel_git_path);
-        let index_output = Command::new("git")
-            .current_dir(cwd)
-            .args(["show", &index_arg])
-            .output();
-
-        match index_output {
+        // 1. Get original content from git HEAD
+        let head_arg = format!("HEAD:{}", rel_git_path);
+        let original_content = match run_git(&cwd, &["show", &head_arg]) {
             Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).into_owned(),
-            _ => std::fs::read_to_string(&full_path).unwrap_or_default(),
-        }
-    } else {
-        std::fs::read_to_string(&full_path).unwrap_or_default()
-    };
+            _ => String::new(),
+        };
 
-    Ok(GitDiffData {
-        file_path: full_path.to_string_lossy().into_owned(),
-        relative_path: rel_git_path,
-        original_content,
-        modified_content,
-        staged,
+        // 2. Get modified content (from index if staged, or working disk)
+        let modified_content = if staged {
+            let index_arg = format!(":{}", rel_git_path);
+            match run_git(&cwd, &["show", &index_arg]) {
+                Ok(out) if out.status.success() => {
+                    String::from_utf8_lossy(&out.stdout).into_owned()
+                }
+                _ => std::fs::read_to_string(&full_path).unwrap_or_default(),
+            }
+        } else {
+            std::fs::read_to_string(&full_path).unwrap_or_default()
+        };
+
+        Ok(GitDiffData {
+            file_path: full_path.to_string_lossy().into_owned(),
+            relative_path: rel_git_path,
+            original_content,
+            modified_content,
+            staged,
+        })
     })
+    .await
+    .map_err(|e| e.to_string())?
 }

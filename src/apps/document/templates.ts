@@ -59,7 +59,7 @@ export function getInitialDocContent() {
 
 export interface DocTemplate {
   title: string
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+   
   blocks: any[]
 }
 

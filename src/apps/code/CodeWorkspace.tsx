@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { PanelLeft, PanelRight, PanelBottom } from 'lucide-react'
+import { useShallow } from 'zustand/react/shallow'
 import { TitleBar } from '../../components/TitleBar'
 import { ActivityBar } from '../../components/ActivityBar'
 import { Sidebar } from '../../components/Sidebar'
@@ -13,7 +14,6 @@ import { UnsavedConfirmModal } from '../../components/UnsavedConfirmModal'
 import { useIDEStore } from '../../store/useIDEStore'
 import { useKeyboardShortcuts } from '../../hooks/useKeyboardShortcuts'
 import { useNativeMenu } from '../../hooks/useNativeMenu'
-import { useAutoSave } from '../../hooks/useAutoSave'
 import { getSavedLastProject } from '../../utils/storage'
 import { THEMES } from '../../utils/themes'
 import { TOOLS } from '../../components/ToolRegistry'
@@ -26,12 +26,24 @@ export const CodeWorkspace: React.FC = () => {
     toggleSidebar,
     terminalOpen,
     settings,
-    zoomLevel,
     setCurrentDir,
     zenMode,
     isDraggingFile,
     dragPayload,
-  } = useIDEStore()
+  } = useIDEStore(
+    useShallow((s) => ({
+      refreshGitStatus: s.refreshGitStatus,
+      refreshPackageJson: s.refreshPackageJson,
+      sidebarOpen: s.sidebarOpen,
+      toggleSidebar: s.toggleSidebar,
+      terminalOpen: s.terminalOpen,
+      settings: s.settings,
+      setCurrentDir: s.setCurrentDir,
+      zenMode: s.zenMode,
+      isDraggingFile: s.isDraggingFile,
+      dragPayload: s.dragPayload,
+    }))
+  )
 
   const [isMobile, setIsMobile] = useState(false)
   const [dragCursorCoords, setDragCursorCoords] = useState<{ x: number; y: number } | null>(null)
@@ -39,7 +51,6 @@ export const CodeWorkspace: React.FC = () => {
   // Register all global keybindings
   useKeyboardShortcuts()
   useNativeMenu()
-  useAutoSave()
 
   // Track responsive screen size
   useEffect(() => {
@@ -167,22 +178,21 @@ export const CodeWorkspace: React.FC = () => {
     }
   }, [])
 
-  // Handle Zoom at documentElement level
   useEffect(() => {
-    document.documentElement.style.zoom = `${zoomLevel}`
-  }, [zoomLevel])
-
-  useEffect(() => {
-    // Startup Restore Handling
-    if (settings.startupBehavior === 'restoreLastProject') {
+    // Startup Restore Handling: only restore last project if no directory is currently open
+    const existingDir = useIDEStore.getState().currentDir
+    if (!existingDir && settings.startupBehavior === 'restoreLastProject') {
       const lastProject = getSavedLastProject()
       if (lastProject) {
         setCurrentDir(lastProject)
+        return
       }
     }
 
-    refreshGitStatus()
-    refreshPackageJson()
+    if (existingDir) {
+      refreshGitStatus()
+      refreshPackageJson()
+    }
   }, [refreshGitStatus, refreshPackageJson, setCurrentDir, settings.startupBehavior])
 
   const activeTheme = THEMES[settings.theme] || THEMES['vs-dark']

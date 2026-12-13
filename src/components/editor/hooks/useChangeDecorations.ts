@@ -4,37 +4,44 @@ import { safeInvoke } from '@/utils/tauriBridge'
 import { computeLineDiff } from '@/utils/lineDiff'
 
 export const useChangeDecorations = (
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   editorInstanceRef: React.MutableRefObject<any>,
   activeFile: FileNode | null,
   currentDir: string | null
 ) => {
   const [baseContent, setBaseContent] = useState<string | null>(null)
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const decorationsCollectionRef = useRef<any>(null)
+  const decorationsEditorRef = useRef<any>(null)
   const currentPathRef = useRef<string | null>(null)
+  const activeContentRef = useRef<string | undefined>(activeFile?.content)
+
+  useEffect(() => {
+    activeContentRef.current = activeFile?.content
+  }, [activeFile?.content])
+
+  const activeFilePath = activeFile?.path
+  const activeFileIsDiff = activeFile?.isDiff
+  const activeFileOriginalContent = activeFile?.originalContent
 
   // 1. Fetch Git baseline content or file initial state when active file changes
   useEffect(() => {
-    if (!activeFile || activeFile.isDiff || !activeFile.path) {
+    if (!activeFilePath || activeFileIsDiff) {
       setBaseContent(null)
       currentPathRef.current = null
       return
     }
 
-    if (activeFile.path.startsWith('settings://') || activeFile.path.startsWith('welcome://')) {
+    if (activeFilePath.startsWith('settings://') || activeFilePath.startsWith('welcome://')) {
       setBaseContent(null)
       currentPathRef.current = null
       return
     }
 
     let isMounted = true
-    currentPathRef.current = activeFile.path
+    currentPathRef.current = activeFilePath
 
     const fetchBaseline = async () => {
-      // If activeFile already has originalContent specified (e.g. from diff or git)
-      if (activeFile.originalContent !== undefined && activeFile.originalContent !== null) {
-        if (isMounted) setBaseContent(activeFile.originalContent)
+      if (activeFileOriginalContent !== undefined && activeFileOriginalContent !== null) {
+        if (isMounted) setBaseContent(activeFileOriginalContent)
         return
       }
 
@@ -45,11 +52,11 @@ export const useChangeDecorations = (
             modified_content: string
           }>('git_get_file_diff', {
             cwd: currentDir,
-            file: activeFile.path,
+            file: activeFilePath,
             staged: false,
           })
 
-          if (isMounted && currentPathRef.current === activeFile.path) {
+          if (isMounted && currentPathRef.current === activeFilePath) {
             if (diffData?.original_content !== undefined) {
               setBaseContent(diffData.original_content)
               return
@@ -61,8 +68,8 @@ export const useChangeDecorations = (
       }
 
       // Fallback: Use initial loaded content as baseline
-      if (isMounted && currentPathRef.current === activeFile.path) {
-        setBaseContent(activeFile.content ?? '')
+      if (isMounted && currentPathRef.current === activeFilePath) {
+        setBaseContent(activeContentRef.current ?? '')
       }
     }
 
@@ -71,28 +78,37 @@ export const useChangeDecorations = (
     return () => {
       isMounted = false
     }
-  }, [activeFile?.path, currentDir, activeFile?.originalContent])
+  }, [activeFilePath, activeFileIsDiff, activeFileOriginalContent, currentDir])
+
+  // Clear decorations on unmount
+  useEffect(() => {
+    return () => {
+      decorationsCollectionRef.current?.clear()
+      decorationsCollectionRef.current = null
+      decorationsEditorRef.current = null
+    }
+  }, [])
 
   // 2. Compute and apply Monaco change decorations in gutter and scrollbar overview ruler
+  const activeContent = activeFile?.content
   useEffect(() => {
     const editor = editorInstanceRef.current
-    if (!editor || !activeFile || baseContent === null) {
-      if (decorationsCollectionRef.current) {
-        decorationsCollectionRef.current.clear()
-      }
+    if (!editor || !activeFilePath || baseContent === null) {
+      decorationsCollectionRef.current?.clear()
       return
     }
 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const monaco = (window as any).monaco
     if (!monaco) return
 
     // Debounce computation of diff decorations so typing does not freeze the UI thread
     const timer = setTimeout(() => {
-      const currentContent = activeFile.content ?? ''
+      const currentEditor = editorInstanceRef.current
+      if (!currentEditor) return
+
+      const currentContent = activeContent ?? ''
       const lineChanges = computeLineDiff(baseContent, currentContent)
 
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const newDecorations: any[] = []
 
       for (const change of lineChanges) {
@@ -103,7 +119,7 @@ export const useChangeDecorations = (
               isWholeLine: true,
               linesDecorationsClassName: 'git-gutter-added',
               overviewRuler: {
-                color: 'rgba(34, 197, 94, 0.9)', // Green #22c55e
+                color: 'rgba(34, 197, 94, 0.9)',
                 position: monaco.editor.OverviewRulerLane.Right,
               },
               minimap: {
@@ -119,7 +135,7 @@ export const useChangeDecorations = (
               isWholeLine: true,
               linesDecorationsClassName: 'git-gutter-modified',
               overviewRuler: {
-                color: 'rgba(59, 130, 246, 0.9)', // Blue #3b82f6
+                color: 'rgba(59, 130, 246, 0.9)',
                 position: monaco.editor.OverviewRulerLane.Right,
               },
               minimap: {
@@ -129,7 +145,7 @@ export const useChangeDecorations = (
             },
           })
         } else if (change.type === 'deleted') {
-          const lineCount = editor.getModel()?.getLineCount() || 1
+          const lineCount = currentEditor.getModel()?.getLineCount() || 1
           const targetLine = Math.max(1, Math.min(change.startLine, lineCount))
           newDecorations.push({
             range: new monaco.Range(targetLine, 1, targetLine, 1),
@@ -137,7 +153,7 @@ export const useChangeDecorations = (
               isWholeLine: true,
               linesDecorationsClassName: 'git-gutter-deleted',
               overviewRuler: {
-                color: 'rgba(239, 68, 68, 0.9)', // Red #ef4444
+                color: 'rgba(239, 68, 68, 0.9)',
                 position: monaco.editor.OverviewRulerLane.Right,
               },
               minimap: {
@@ -149,8 +165,9 @@ export const useChangeDecorations = (
         }
       }
 
-      if (!decorationsCollectionRef.current) {
-        decorationsCollectionRef.current = editor.createDecorationsCollection(newDecorations)
+      if (!decorationsCollectionRef.current || decorationsEditorRef.current !== currentEditor) {
+        decorationsCollectionRef.current = currentEditor.createDecorationsCollection(newDecorations)
+        decorationsEditorRef.current = currentEditor
       } else {
         decorationsCollectionRef.current.set(newDecorations)
       }
@@ -158,9 +175,6 @@ export const useChangeDecorations = (
 
     return () => {
       clearTimeout(timer)
-      if (decorationsCollectionRef.current) {
-        decorationsCollectionRef.current.clear()
-      }
     }
-  }, [activeFile?.content, baseContent, editorInstanceRef, activeFile])
+  }, [activeContent, activeFilePath, baseContent, editorInstanceRef])
 }

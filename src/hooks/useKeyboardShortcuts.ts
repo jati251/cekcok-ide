@@ -4,6 +4,7 @@ import { useIDEStore } from '../store/useIDEStore'
 export const useKeyboardShortcuts = () => {
   const lastShiftTime = useRef<number>(0)
   const isCmdKPressed = useRef<boolean>(false)
+  const cmdKTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -30,9 +31,10 @@ export const useKeyboardShortcuts = () => {
       if (isCmdOrCtrl && (e.key === 'k' || e.key === 'K')) {
         e.preventDefault()
         isCmdKPressed.current = true
-        // Reset the Cmd+K state after a short delay if no second key is pressed
-        setTimeout(() => {
+        if (cmdKTimerRef.current) clearTimeout(cmdKTimerRef.current)
+        cmdKTimerRef.current = setTimeout(() => {
           isCmdKPressed.current = false
+          cmdKTimerRef.current = null
         }, 1500)
         return
       }
@@ -172,6 +174,12 @@ export const useKeyboardShortcuts = () => {
     }
 
     window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown)
+      if (cmdKTimerRef.current) {
+        clearTimeout(cmdKTimerRef.current)
+        cmdKTimerRef.current = null
+      }
+    }
   }, [])
 }

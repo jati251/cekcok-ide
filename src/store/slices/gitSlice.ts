@@ -22,6 +22,7 @@ export const createGitSlice: StateCreator<FullIDEStore, [], [], GitSlice> = (set
 
   refreshGitStatus: async () => {
     const dir = get().currentDir
+    if (!dir) return
     set({ isGitLoading: true })
     try {
       const res = await safeInvoke<GitStatusResult>('git_get_status', { cwd: dir })

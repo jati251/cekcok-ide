@@ -59,13 +59,9 @@ pub fn run() {
             restart_app
         ])
         .setup(|app| {
-            use std::collections::HashMap;
-            use std::sync::{Arc, Mutex};
             use tauri::Manager;
-            
-            app.manage(TerminalState {
-                processes: Arc::new(Mutex::new(HashMap::new())),
-            });
+
+            app.manage(TerminalState::new());
 
             if let Some(window) = app.get_webview_window("main") {
                 if let Some(icon) = app.default_window_icon() {
@@ -177,9 +173,17 @@ pub fn run() {
                 "zoom_in", "zoom_out", "zoom_reset",
                 "search_everywhere"
             ].contains(&id) {
-                app.emit("menu-action", id).unwrap_or_default();
+                let _ = app.emit("menu-action", id);
             }
         })
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                use tauri::Manager;
+                if let Some(state) = app_handle.try_state::<TerminalState>() {
+                    state.kill_all();
+                }
+            }
+        });
 }

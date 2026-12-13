@@ -12,6 +12,7 @@ import {
   AlertTriangle,
   Globe,
 } from 'lucide-react'
+import { useShallow } from 'zustand/react/shallow'
 import { useIDEStore, SidebarTab } from '../store/useIDEStore'
 import { getLanguageLabel } from '../utils/languages'
 import { formatShortcut } from '../utils/platform'
@@ -36,7 +37,27 @@ export const StatusBar: React.FC = () => {
     ports,
     setActiveBottomTab,
     setBranchSwitcherOpen,
-  } = useIDEStore()
+  } = useIDEStore(
+    useShallow((s) => ({
+      activeFile: s.activeFile,
+      toggleSidebar: s.toggleSidebar,
+      toggleTerminal: s.toggleTerminal,
+      gitStatus: s.gitStatus,
+      setActiveSidebarTab: s.setActiveSidebarTab,
+      packageJson: s.packageJson,
+      packageManager: s.packageManager,
+      javaDetails: s.javaDetails,
+      setCommandPaletteOpen: s.setCommandPaletteOpen,
+      refreshGitStatus: s.refreshGitStatus,
+      isGitLoading: s.isGitLoading,
+      zoomLevel: s.zoomLevel,
+      setZoomLevel: s.setZoomLevel,
+      diagnostics: s.diagnostics,
+      ports: s.ports,
+      setActiveBottomTab: s.setActiveBottomTab,
+      setBranchSwitcherOpen: s.setBranchSwitcherOpen,
+    }))
+  )
 
   const availableUpdate = useAppUpdateInfo()
 

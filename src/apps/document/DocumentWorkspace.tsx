@@ -57,7 +57,7 @@ export const DocumentWorkspace: React.FC = () => {
       setIsSaved(true)
 
       let fullText = ''
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+       
       const extractText = (items: any[]) => {
         for (const item of items) {
           if (Array.isArray(item.content)) {

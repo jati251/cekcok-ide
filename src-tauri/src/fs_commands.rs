@@ -1,14 +1,47 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
-use std::process::{Command, Stdio, Child};
-use std::sync::{Arc, Mutex};
 use std::io::{BufRead, BufReader};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, State};
 
+pub struct TerminalProcess {
+    pub child: Child,
+    pub generation: u64,
+}
+
 pub struct TerminalState {
-    pub processes: Arc<Mutex<HashMap<String, Child>>>,
+    pub processes: Arc<Mutex<HashMap<String, TerminalProcess>>>,
+    next_generation: AtomicU64,
+}
+
+impl Default for TerminalState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TerminalState {
+    pub fn new() -> Self {
+        Self {
+            processes: Arc::new(Mutex::new(HashMap::new())),
+            next_generation: AtomicU64::new(1),
+        }
+    }
+
+    pub fn kill_all(&self) {
+        let mut guard = self
+            .processes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for (_, mut proc) in guard.drain() {
+            let _ = proc.child.kill();
+            let _ = proc.child.wait();
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -32,54 +65,64 @@ pub struct FileNode {
     pub is_ignored: bool,
 }
 
+fn build_shell_command(cmd: &str, cwd: &str) -> Command {
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let mut c = Command::new("powershell.exe");
+        c.arg("-Command").arg(cmd);
+        c
+    };
+
+    #[cfg(not(target_os = "windows"))]
+    let mut command = {
+        let mut c = Command::new("sh");
+        c.arg("-c").arg(cmd);
+        c
+    };
+
+    command.current_dir(cwd);
+    command
+}
+
 #[tauri::command]
-pub fn read_dir(path: &str, show_hidden: Option<bool>) -> Result<Vec<FileNode>, String> {
-    let mut files = Vec::new();
-    let dir_path = Path::new(path);
-    let allow_hidden = show_hidden.unwrap_or(true);
+pub async fn read_dir(path: String, show_hidden: Option<bool>) -> Result<Vec<FileNode>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut files = Vec::new();
+        let dir_path = Path::new(&path);
+        let allow_hidden = show_hidden.unwrap_or(true);
 
-    if !dir_path.exists() || !dir_path.is_dir() {
-        return Err(format!("Path {} is not a valid directory", path));
-    }
+        if !dir_path.exists() || !dir_path.is_dir() {
+            return Err(format!("Path {} is not a valid directory", path));
+        }
 
-    match fs::read_dir(dir_path) {
-        Ok(entries) => {
-            for entry in entries.flatten() {
-                let path_buf = entry.path();
-                let file_name = entry.file_name().into_string().unwrap_or_default();
+        let entries = fs::read_dir(dir_path).map_err(|e| e.to_string())?;
+        for entry in entries.flatten() {
+            let path_buf = entry.path();
+            let file_name = entry.file_name().to_string_lossy().into_owned();
 
-                let is_hidden = file_name.starts_with('.');
-                let is_ignored = is_hidden_or_ignored_name(&file_name);
+            let is_hidden = file_name.starts_with('.');
+            let is_ignored = is_hidden_or_ignored_name(&file_name);
 
-                // If hidden files are disabled, skip hidden files completely (except .gitignore or .env if needed)
-                if is_hidden && !allow_hidden {
-                    continue;
-                }
-
-                files.push(FileNode {
-                    name: file_name,
-                    path: path_buf.to_string_lossy().into_owned(),
-                    is_dir: path_buf.is_dir(),
-                    is_hidden,
-                    is_ignored,
-                });
+            if is_hidden && !allow_hidden {
+                continue;
             }
 
-            // Sort: directories first, then files
-            files.sort_by(|a, b| {
-                if a.is_dir && !b.is_dir {
-                    std::cmp::Ordering::Less
-                } else if !a.is_dir && b.is_dir {
-                    std::cmp::Ordering::Greater
-                } else {
-                    a.name.cmp(&b.name)
-                }
+            files.push(FileNode {
+                name: file_name,
+                path: path_buf.to_string_lossy().into_owned(),
+                is_dir: path_buf.is_dir(),
+                is_hidden,
+                is_ignored,
             });
-
-            Ok(files)
         }
-        Err(e) => Err(e.to_string()),
-    }
+
+        // Sort: directories first, then alphabetically
+        files.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.cmp(&b.name)));
+
+        Ok(files)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn is_hidden_or_ignored_name(name: &str) -> bool {
@@ -100,76 +143,82 @@ fn is_hidden_or_ignored_name(name: &str) -> bool {
 }
 
 #[tauri::command]
-pub fn read_file(path: &str) -> Result<String, String> {
-    match fs::read_to_string(path) {
-        Ok(content) => Ok(content),
-        Err(e) => Err(e.to_string()),
-    }
+pub async fn read_file(path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || fs::read_to_string(path).map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn read_file_bytes(path: &str) -> Result<Vec<u8>, String> {
-    match fs::read(path) {
-        Ok(bytes) => Ok(bytes),
-        Err(e) => Err(e.to_string()),
-    }
+pub async fn read_file_bytes(path: String) -> Result<Vec<u8>, String> {
+    tauri::async_runtime::spawn_blocking(move || fs::read(path).map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn write_file(path: &str, content: &str) -> Result<(), String> {
-    match fs::write(path, content) {
-        Ok(_) => Ok(()),
-        Err(e) => Err(e.to_string()),
-    }
+pub async fn write_file(path: String, content: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        fs::write(path, content).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn write_file_bytes(path: &str, bytes: Vec<u8>) -> Result<(), String> {
-    match fs::write(path, bytes) {
-        Ok(_) => Ok(()),
-        Err(e) => Err(e.to_string()),
-    }
+pub async fn write_file_bytes(path: String, bytes: Vec<u8>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || fs::write(path, bytes).map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn create_file(path: &str) -> Result<(), String> {
-    let p = Path::new(path);
-    if let Some(parent) = p.parent() {
-        if !parent.as_os_str().is_empty() && !parent.exists() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+pub async fn create_file(path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let p = Path::new(&path);
+        if let Some(parent) = p.parent() {
+            if !parent.as_os_str().is_empty() && !parent.exists() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
         }
-    }
-    match fs::File::create(p) {
-        Ok(_) => Ok(()),
-        Err(e) => Err(e.to_string()),
-    }
+        fs::File::create(p).map(|_| ()).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn create_dir(path: &str) -> Result<(), String> {
-    match fs::create_dir_all(path) {
-        Ok(_) => Ok(()),
-        Err(e) => Err(e.to_string()),
-    }
+pub async fn create_dir(path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || fs::create_dir_all(path).map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn delete_path(path: &str) -> Result<(), String> {
-    let p = Path::new(path);
-    if !p.exists() {
-        return Err(format!("Path {} does not exist", path));
-    }
+pub async fn delete_path(path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let p = Path::new(&path);
+        if !p.exists() {
+            return Err(format!("Path {} does not exist", path));
+        }
 
-    if p.is_dir() {
-        fs::remove_dir_all(p).map_err(|e| e.to_string())
-    } else {
-        fs::remove_file(p).map_err(|e| e.to_string())
-    }
+        if p.is_dir() {
+            fs::remove_dir_all(p).map_err(|e| e.to_string())
+        } else {
+            fs::remove_file(p).map_err(|e| e.to_string())
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn rename_path(old_path: &str, new_path: &str) -> Result<(), String> {
-    fs::rename(old_path, new_path).map_err(|e| e.to_string())
+pub async fn rename_path(old_path: String, new_path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        fs::rename(old_path, new_path).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn copy_dir_all(src: impl AsRef<Path>, dst: impl AsRef<Path>) -> Result<(), std::io::Error> {
@@ -187,55 +236,79 @@ fn copy_dir_all(src: impl AsRef<Path>, dst: impl AsRef<Path>) -> Result<(), std:
 }
 
 #[tauri::command]
-pub fn copy_path(source_path: &str, target_path: &str) -> Result<(), String> {
-    let src = Path::new(source_path);
-    let dst = Path::new(target_path);
+pub async fn copy_path(source_path: String, target_path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let src = Path::new(&source_path);
+        let dst = Path::new(&target_path);
 
-    if !src.exists() {
-        return Err(format!("Source path {} does not exist", source_path));
-    }
+        if !src.exists() {
+            return Err(format!("Source path {} does not exist", source_path));
+        }
 
-    if src.is_dir() {
-        copy_dir_all(src, dst).map_err(|e| e.to_string())
-    } else {
-        fs::copy(src, dst).map(|_| ()).map_err(|e| e.to_string())
-    }
+        if src.is_dir() {
+            if let Ok(canon_src) = src.canonicalize() {
+                if let Some(dst_parent) = dst.parent() {
+                    if let Ok(canon_parent) = dst_parent.canonicalize() {
+                        let resolved_dst = dst
+                            .file_name()
+                            .map(|name| canon_parent.join(name))
+                            .unwrap_or(canon_parent);
+                        if resolved_dst.starts_with(&canon_src) {
+                            return Err("Cannot copy a directory into itself".to_string());
+                        }
+                    }
+                }
+            }
+            copy_dir_all(src, dst).map_err(|e| e.to_string())
+        } else {
+            fs::copy(src, dst).map(|_| ()).map_err(|e| e.to_string())
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn duplicate_path(path: &str) -> Result<String, String> {
-    let src = Path::new(path);
-    if !src.exists() {
-        return Err(format!("Path {} does not exist", path));
-    }
-
-    let parent = src.parent().unwrap_or(Path::new(""));
-    let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("untitled");
-    let ext = src.extension().and_then(|s| s.to_str());
-
-    let mut counter = 1;
-    let mut new_path_buf;
-    loop {
-        let new_name = if let Some(e) = ext {
-            format!("{} copy {}.{}", stem, counter, e)
-        } else {
-            format!("{} copy {}", stem, counter)
-        };
-        new_path_buf = parent.join(new_name);
-        if !new_path_buf.exists() {
-            break;
+pub async fn duplicate_path(path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let src = Path::new(&path);
+        if !src.exists() {
+            return Err(format!("Path {} does not exist", path));
         }
-        counter += 1;
-    }
 
-    let new_path = new_path_buf.to_string_lossy().to_string();
-    if src.is_dir() {
-        copy_dir_all(src, &new_path_buf).map_err(|e| e.to_string())?;
-    } else {
-        fs::copy(src, &new_path_buf).map_err(|e| e.to_string())?;
-    }
+        let parent = src.parent().unwrap_or(Path::new(""));
+        let stem = src
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("untitled");
+        let ext = src.extension().and_then(|s| s.to_str());
 
-    Ok(new_path)
+        let mut counter = 1;
+        let mut new_path_buf;
+        loop {
+            let new_name = if let Some(e) = ext {
+                format!("{} copy {}.{}", stem, counter, e)
+            } else {
+                format!("{} copy {}", stem, counter)
+            };
+            new_path_buf = parent.join(new_name);
+            if !new_path_buf.exists() {
+                break;
+            }
+            counter += 1;
+        }
+
+        let new_path = new_path_buf.to_string_lossy().to_string();
+        if src.is_dir() {
+            copy_dir_all(src, &new_path_buf).map_err(|e| e.to_string())?;
+        } else {
+            fs::copy(src, &new_path_buf).map_err(|e| e.to_string())?;
+        }
+
+        Ok(new_path)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -276,41 +349,47 @@ pub fn reveal_in_file_manager(path: &str) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn execute_shell(cmd: &str, cwd: &str) -> Result<String, String> {
-    let output = Command::new("sh")
-        .current_dir(cwd)
-        .arg("-c")
-        .arg(cmd)
-        .output()
-        .map_err(|e| e.to_string())?;
+pub async fn execute_shell(cmd: String, cwd: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let output = build_shell_command(&cmd, &cwd)
+            .output()
+            .map_err(|e| e.to_string())?;
 
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let combined = format!("{}{}", stdout, stderr);
 
-    if output.status.success() {
-        Ok(format!("{}{}", stdout, stderr))
-    } else {
-        Err(format!("{}{}", stdout, stderr))
-    }
+        if output.status.success() {
+            Ok(combined)
+        } else {
+            Err(combined)
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn change_dir(current: &str, target: &str) -> Result<String, String> {
-    let curr_path = Path::new(current);
-    let target_path = Path::new(target);
+pub async fn change_dir(current: String, target: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let curr_path = Path::new(&current);
+        let target_path = Path::new(&target);
 
-    let resolved = if target_path.is_absolute() {
-        target_path.to_path_buf()
-    } else {
-        curr_path.join(target_path)
-    };
+        let resolved = if target_path.is_absolute() {
+            target_path.to_path_buf()
+        } else {
+            curr_path.join(target_path)
+        };
 
-    let canonical = resolved.canonicalize().map_err(|e| e.to_string())?;
-    if !canonical.is_dir() {
-        return Err(format!("{} is not a directory", target));
-    }
+        let canonical = resolved.canonicalize().map_err(|e| e.to_string())?;
+        if !canonical.is_dir() {
+            return Err(format!("{} is not a directory", target));
+        }
 
-    Ok(canonical.to_string_lossy().into_owned())
+        Ok(canonical.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -323,21 +402,11 @@ pub fn spawn_shell(
 ) -> Result<(), String> {
     let sid = session_id.unwrap_or_else(|| "term-1".to_string());
 
-    // If a process is already running for this session, kill it before spawning a new one
+    // Kill any existing process for this session before spawning a new one
     let _ = kill_shell(state.clone(), Some(sid.clone()));
 
-    #[cfg(target_os = "windows")]
-    let mut command = Command::new("powershell.exe");
-    #[cfg(target_os = "windows")]
-    command.arg("-Command").arg(cmd);
-
-    #[cfg(not(target_os = "windows"))]
-    let mut command = Command::new("sh");
-    #[cfg(not(target_os = "windows"))]
-    command.arg("-c").arg(cmd);
-
+    let mut command = build_shell_command(cmd, cwd);
     let mut child = command
-        .current_dir(cwd)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -345,85 +414,112 @@ pub fn spawn_shell(
 
     let stdout = child.stdout.take().ok_or("Failed to capture stdout")?;
     let stderr = child.stderr.take().ok_or("Failed to capture stderr")?;
+    let generation = state.next_generation.fetch_add(1, Ordering::Relaxed);
 
     {
-        let mut processes_guard = state.processes.lock().unwrap();
-        processes_guard.insert(sid.clone(), child);
+        let mut processes_guard = state
+            .processes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        processes_guard.insert(sid.clone(), TerminalProcess { child, generation });
     }
 
-    let app_clone1 = app.clone();
-    let sid_clone1 = sid.clone();
-    // Stream Stdout
+    let app_out = app.clone();
+    let sid_out = sid.clone();
     std::thread::spawn(move || {
         let reader = BufReader::new(stdout);
-        for l in reader.lines().map_while(Result::ok) {
-            let _ = app_clone1.emit("terminal-output", TerminalOutputPayload {
-                session_id: sid_clone1.clone(),
-                data: format!("{}\r\n", l),
-            });
+        for line in reader.lines().map_while(Result::ok) {
+            let _ = app_out.emit(
+                "terminal-output",
+                TerminalOutputPayload {
+                    session_id: sid_out.clone(),
+                    data: format!("{}\r\n", line),
+                },
+            );
         }
     });
 
-    let app_clone2 = app.clone();
-    let sid_clone2 = sid.clone();
-    // Stream Stderr
+    let app_err = app.clone();
+    let sid_err = sid.clone();
     std::thread::spawn(move || {
         let reader = BufReader::new(stderr);
-        for l in reader.lines().map_while(Result::ok) {
-            let _ = app_clone2.emit("terminal-output", TerminalOutputPayload {
-                session_id: sid_clone2.clone(),
-                data: format!("\x1b[31m{}\x1b[0m\r\n", l),
-            });
+        for line in reader.lines().map_while(Result::ok) {
+            let _ = app_err.emit(
+                "terminal-output",
+                TerminalOutputPayload {
+                    session_id: sid_err.clone(),
+                    data: format!("\x1b[31m{}\x1b[0m\r\n", line),
+                },
+            );
         }
     });
 
-    // Wait for process to exit
-    let app_clone3 = app.clone();
-    let state_clone = state.processes.clone();
-    let sid_clone3 = sid.clone();
+    // Wait for this specific generation's process to exit
+    let app_exit = app;
+    let processes = state.processes.clone();
+    let sid_exit = sid;
     std::thread::spawn(move || {
         let mut exit_status = None;
+        let mut still_active_generation = true;
+
         loop {
             std::thread::sleep(std::time::Duration::from_millis(50));
-            let mut guard = state_clone.lock().unwrap();
-            if let Some(child) = guard.get_mut(&sid_clone3) {
-                match child.try_wait() {
+            let mut guard = processes
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            match guard.get_mut(&sid_exit) {
+                Some(proc) if proc.generation == generation => match proc.child.try_wait() {
                     Ok(Some(status)) => {
                         exit_status = Some(status);
-                        guard.remove(&sid_clone3);
+                        guard.remove(&sid_exit);
                         break;
                     }
                     Ok(None) => {}
                     Err(_) => {
-                        guard.remove(&sid_clone3);
+                        guard.remove(&sid_exit);
                         break;
                     }
+                },
+                _ => {
+                    // Process was killed or replaced by a newer command in this session
+                    still_active_generation = false;
+                    break;
                 }
-            } else {
-                break;
             }
         }
-        let _ = app_clone3.emit("terminal-exit", TerminalExitPayload {
-            session_id: sid_clone3,
-            code: exit_status.and_then(|s| s.code()),
-        });
+
+        if still_active_generation {
+            let _ = app_exit.emit(
+                "terminal-exit",
+                TerminalExitPayload {
+                    session_id: sid_exit,
+                    code: exit_status.and_then(|s| s.code()),
+                },
+            );
+        }
     });
 
     Ok(())
 }
 
 #[tauri::command]
-pub fn kill_shell(state: State<'_, TerminalState>, session_id: Option<String>) -> Result<(), String> {
-    let mut processes_guard = state.processes.lock().unwrap();
+pub fn kill_shell(
+    state: State<'_, TerminalState>,
+    session_id: Option<String>,
+) -> Result<(), String> {
+    let mut processes_guard = state
+        .processes
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(sid) = session_id {
-        if let Some(mut child) = processes_guard.remove(&sid) {
-            let _ = child.kill();
-            let _ = child.wait();
+        if let Some(mut proc) = processes_guard.remove(&sid) {
+            let _ = proc.child.kill();
+            let _ = proc.child.wait();
         }
     } else {
-        for (_, mut child) in processes_guard.drain() {
-            let _ = child.kill();
-            let _ = child.wait();
+        for (_, mut proc) in processes_guard.drain() {
+            let _ = proc.child.kill();
+            let _ = proc.child.wait();
         }
     }
     Ok(())

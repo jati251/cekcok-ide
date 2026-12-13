@@ -1,4 +1,5 @@
 import React, { useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { useIDEStore } from '../store/useIDEStore'
 
 interface ResizeHandleProps {
@@ -7,7 +8,14 @@ interface ResizeHandleProps {
 }
 
 export const ResizeHandle: React.FC<ResizeHandleProps> = ({ direction, target = 'sidebar' }) => {
-  const { setSidebarWidth, setTerminalHeight, setTerminalWidth, settings } = useIDEStore()
+  const { setSidebarWidth, setTerminalHeight, setTerminalWidth, sidebarPosition } = useIDEStore(
+    useShallow((s) => ({
+      setSidebarWidth: s.setSidebarWidth,
+      setTerminalHeight: s.setTerminalHeight,
+      setTerminalWidth: s.setTerminalWidth,
+      sidebarPosition: s.settings.sidebarPosition,
+    }))
+  )
   const [isDragging, setIsDragging] = useState(false)
 
   const handlePointerDown = (e: React.PointerEvent) => {
@@ -21,7 +29,7 @@ export const ResizeHandle: React.FC<ResizeHandleProps> = ({ direction, target = 
         setTerminalWidth(newWidth)
       } else if (direction === 'vertical') {
         // Vertical resizer (resizes sidebar width)
-        const isSidebarRight = settings.sidebarPosition === 'right'
+        const isSidebarRight = sidebarPosition === 'right'
         const newWidth = isSidebarRight
           ? window.innerWidth - moveEvent.clientX - 48
           : moveEvent.clientX - 48

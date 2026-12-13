@@ -2,12 +2,13 @@ import { useRef, useCallback, useEffect } from 'react'
 import { useIDEStore } from '../store/useIDEStore'
 
 export const useAutoSave = () => {
-  const { settings, saveFile } = useIDEStore()
+  const autoSave = useIDEStore((s) => s.settings.autoSave)
+  const saveFile = useIDEStore((s) => s.saveFile)
   const timersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
 
   const triggerAutoSave = useCallback(
     (path: string) => {
-      if (settings.autoSave === 'afterDelay') {
+      if (autoSave === 'afterDelay') {
         const existing = timersRef.current.get(path)
         if (existing) clearTimeout(existing)
 
@@ -19,7 +20,7 @@ export const useAutoSave = () => {
         timersRef.current.set(path, timer)
       }
     },
-    [settings.autoSave, saveFile]
+    [autoSave, saveFile]
   )
 
   useEffect(() => {

@@ -3,10 +3,10 @@ import { FileNode } from '@/types/ide'
 
 export const useMonacoViewState = (
   activeFile: FileNode | null,
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+   
   editorInstanceRef: React.MutableRefObject<any>
 ) => {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+   
   const viewStateMapRef = useRef<Map<string, any>>(new Map())
   const previousFilePathRef = useRef<string | null>(null)
 

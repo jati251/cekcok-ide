@@ -112,7 +112,7 @@ export const BottomPanel: React.FC = () => {
                 <motion.button
                   layout
                   key={tab.id}
-                  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                   
                   onClick={() => setActiveBottomTab(tab.id as any)}
                   onContextMenu={(e) => {
                     e.preventDefault()

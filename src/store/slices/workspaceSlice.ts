@@ -202,8 +202,7 @@ export const createWorkspaceSlice: StateCreator<FullIDEStore, [], [], WorkspaceS
       const parentDir = path.substring(0, path.lastIndexOf('/')) || path.substring(0, path.lastIndexOf('\\'))
       await get().refreshDirectory(parentDir)
 
-      if (get().pane1ActiveFile?.path === path) get().closeFileInPane(path, 1)
-      if (get().pane2ActiveFile?.path === path) get().closeFileInPane(path, 2)
+      get().closeFile(path)
     } catch (err) {
       console.error(err)
       throw err

@@ -1,10 +1,11 @@
 import React, { useState } from 'react'
-import { invoke } from '@tauri-apps/api/core'
 import { Search as SearchIcon } from 'lucide-react'
 import { useIDEStore, SearchResultItem } from '../../store/useIDEStore'
+import { safeInvoke } from '../../utils/tauriBridge'
 
 export const SearchSidebar: React.FC = () => {
-  const { currentDir, openFile } = useIDEStore()
+  const currentDir = useIDEStore((s) => s.currentDir)
+  const openFile = useIDEStore((s) => s.openFile)
   const [searchQuery, setSearchQuery] = useState('')
   const [caseSensitive, setCaseSensitive] = useState(false)
   const [searchResults, setSearchResults] = useState<SearchResultItem[]>([])
@@ -19,12 +20,12 @@ export const SearchSidebar: React.FC = () => {
 
     setIsSearching(true)
     try {
-      const results = await invoke<SearchResultItem[]>('search_files', {
+      const results = await safeInvoke<SearchResultItem[]>('search_files', {
         cwd: currentDir,
         query: searchQuery,
         caseSensitive,
       })
-      setSearchResults(results)
+      setSearchResults(results || [])
     } catch (err) {
       console.error('Search error:', err)
       setSearchResults([])
@@ -83,6 +84,13 @@ export const SearchSidebar: React.FC = () => {
             key={`${res.file_path}-${res.line_number}-${i}`}
             onClick={() => {
               openFile({ name: res.file_name, path: res.file_path, is_dir: false })
+              setTimeout(() => {
+                window.dispatchEvent(
+                  new CustomEvent('editor-reveal-line', {
+                    detail: { line: res.line_number, path: res.file_path },
+                  })
+                )
+              }, 80)
             }}
             className="p-1.5 hover:bg-white/5 rounded cursor-pointer text-xs group"
           >

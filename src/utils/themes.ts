@@ -142,7 +142,7 @@ export const THEMES: Record<string, ThemeDefinition> = {
   }
 }
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
+ 
 export const registerMonacoThemes = (monaco: any) => {
   if (!monaco || !monaco.editor) return
 

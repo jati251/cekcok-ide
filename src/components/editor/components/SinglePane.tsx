@@ -1,5 +1,6 @@
-import React, { useState, useRef, useEffect, useCallback } from 'react'
+import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import Editor, { DiffEditor } from '@monaco-editor/react'
+import { useShallow } from 'zustand/react/shallow'
 import { useIDEStore, FileNode } from '@/store/useIDEStore'
 import { useAutoSave } from '@/hooks/useAutoSave'
 import { getLanguageFromFilename } from '@/utils/languages'
@@ -33,10 +34,18 @@ export const SinglePane: React.FC<SinglePaneProps> = ({
     setFileDirty,
     splitEditorOpen,
     settings,
-  } = useIDEStore()
+  } = useIDEStore(
+    useShallow((s) => ({
+      currentDir: s.currentDir,
+      setActivePane: s.setActivePane,
+      setFileContent: s.setFileContent,
+      setFileDirty: s.setFileDirty,
+      splitEditorOpen: s.splitEditorOpen,
+      settings: s.settings,
+    }))
+  )
 
   const { triggerAutoSave } = useAutoSave()
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const editorInstanceRef = useRef<any>(null)
   const paneContainerRef = useRef<HTMLDivElement>(null)
 
@@ -65,7 +74,7 @@ export const SinglePane: React.FC<SinglePaneProps> = ({
   }, [activeFile?.path, flushPendingContent])
 
   // Custom Hooks for separation of concerns
-  const { handleEditorMount } = useMonacoSetup(activeFile, editorInstanceRef)
+  const { handleEditorMount } = useMonacoSetup(activeFile, editorInstanceRef, flushPendingContent)
   useMonacoViewState(activeFile, editorInstanceRef)
   useChangeDecorations(editorInstanceRef, activeFile, currentDir)
   const {
@@ -158,6 +167,86 @@ export const SinglePane: React.FC<SinglePaneProps> = ({
   }, [isActivePane, settings.formatOnSave, flushPendingContent])
 
   const editorValue = activeFile?.content ?? ''
+
+  const diffEditorOptions = useMemo(
+    () => ({
+      automaticLayout: true,
+      readOnly: true,
+      renderSideBySide: true,
+      fontSize: settings.fontSize || 12,
+      lineHeight: Math.round((settings.fontSize || 12) * 1.55),
+      letterSpacing: 0.2,
+      fontFamily: settings.fontFamily,
+      scrollBeyondLastLine: false,
+      minimap: { enabled: false },
+      stickyScroll: { enabled: true },
+      scrollbar: {
+        vertical: 'visible' as const,
+        horizontal: 'visible' as const,
+        verticalScrollbarSize: 10,
+        horizontalScrollbarSize: 10,
+        useShadows: false,
+      },
+    }),
+    [settings.fontSize, settings.fontFamily]
+  )
+
+  const editorOptions = useMemo(
+    () => ({
+      automaticLayout: true,
+      scrollBeyondLastLine: false,
+      minimap: { enabled: settings.minimapEnabled, scale: 0.75 },
+      fontSize: settings.fontSize || 12,
+      lineHeight: Math.round((settings.fontSize || 12) * 1.55),
+      letterSpacing: 0.2,
+      tabSize: settings.tabSize,
+      wordWrap: settings.wordWrap,
+      lineNumbers: settings.lineNumbers,
+      padding: { top: 8, bottom: 12 },
+      fontFamily: settings.fontFamily,
+      renderLineHighlight: 'all' as const,
+      cursorBlinking: 'smooth' as const,
+      cursorSmoothCaretAnimation: 'on' as const,
+      smoothScrolling: true,
+      bracketPairColorization: { enabled: true },
+      guides: { bracketPairs: true, indentation: true },
+      suggestOnTriggerCharacters: true,
+      quickSuggestions: { other: true, comments: false, strings: true },
+      formatOnPaste: true,
+      formatOnType: true,
+      fixedOverflowWidgets: true,
+      stickyScroll: { enabled: true, maxLineCount: 5 },
+      linkedEditing: true,
+      autoClosingBrackets: 'always' as const,
+      autoClosingQuotes: 'always' as const,
+      autoSurround: 'languageDefined' as const,
+      folding: true,
+      foldingStrategy: 'indentation' as const,
+      showFoldingControls: 'always' as const,
+      matchBrackets: 'always' as const,
+      multiCursorModifier: 'alt' as const,
+      mouseWheelZoom: true,
+      find: {
+        addExtraSpaceOnTop: true,
+        seedSearchStringFromSelection: 'always' as const,
+      },
+      scrollbar: {
+        vertical: 'visible' as const,
+        horizontal: 'visible' as const,
+        verticalScrollbarSize: 10,
+        horizontalScrollbarSize: 10,
+        useShadows: false,
+      },
+    }),
+    [
+      settings.minimapEnabled,
+      settings.fontSize,
+      settings.tabSize,
+      settings.wordWrap,
+      settings.lineNumbers,
+      settings.fontFamily,
+    ]
+  )
 
   return (
     <div
@@ -264,25 +353,7 @@ export const SinglePane: React.FC<SinglePaneProps> = ({
                   original={activeFile.originalContent ?? ''}
                   modified={activeFile.content ?? ''}
                   language={getLanguageFromFilename(activeFile.name.replace(/ \(.*\)$/, ''))}
-                  options={{
-                    automaticLayout: true,
-                    readOnly: true,
-                    renderSideBySide: true,
-                    fontSize: settings.fontSize || 12,
-                    lineHeight: Math.round((settings.fontSize || 12) * 1.55),
-                    letterSpacing: 0.2,
-                    fontFamily: settings.fontFamily,
-                    scrollBeyondLastLine: false,
-                    minimap: { enabled: false },
-                    stickyScroll: { enabled: true },
-                    scrollbar: {
-                      vertical: 'visible',
-                      horizontal: 'visible',
-                      verticalScrollbarSize: 10,
-                      horizontalScrollbarSize: 10,
-                      useShadows: false,
-                    },
-                  }}
+                  options={diffEditorOptions}
                 />
               </div>
             </div>
@@ -317,52 +388,7 @@ export const SinglePane: React.FC<SinglePaneProps> = ({
                   triggerAutoSave(activeFile.path)
                 }}
                 onMount={handleEditorMount}
-                options={{
-                  automaticLayout: true,
-                  scrollBeyondLastLine: false,
-                  minimap: { enabled: settings.minimapEnabled, scale: 0.75 },
-                  fontSize: settings.fontSize || 12,
-                  lineHeight: Math.round((settings.fontSize || 12) * 1.55),
-                  letterSpacing: 0.2,
-                  tabSize: settings.tabSize,
-                  wordWrap: settings.wordWrap,
-                  lineNumbers: settings.lineNumbers,
-                  padding: { top: 8, bottom: 12 },
-                  fontFamily: settings.fontFamily,
-                  renderLineHighlight: 'all',
-                  cursorBlinking: 'smooth',
-                  cursorSmoothCaretAnimation: 'on',
-                  smoothScrolling: true,
-                  bracketPairColorization: { enabled: true },
-                  guides: { bracketPairs: true, indentation: true },
-                  suggestOnTriggerCharacters: true,
-                  quickSuggestions: { other: true, comments: false, strings: true },
-                  formatOnPaste: true,
-                  formatOnType: true,
-                  fixedOverflowWidgets: true,
-                  stickyScroll: { enabled: true, maxLineCount: 5 },
-                  linkedEditing: true,
-                  autoClosingBrackets: 'always',
-                  autoClosingQuotes: 'always',
-                  autoSurround: 'languageDefined',
-                  folding: true,
-                  foldingStrategy: 'indentation',
-                  showFoldingControls: 'always',
-                  matchBrackets: 'always',
-                  multiCursorModifier: 'alt',
-                  mouseWheelZoom: true,
-                  find: {
-                    addExtraSpaceOnTop: true,
-                    seedSearchStringFromSelection: 'always',
-                  },
-                  scrollbar: {
-                    vertical: 'visible',
-                    horizontal: 'visible',
-                    verticalScrollbarSize: 10,
-                    horizontalScrollbarSize: 10,
-                    useShadows: false,
-                  },
-                }}
+                options={editorOptions}
               />
             </div>
           )

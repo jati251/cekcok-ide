@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useCallback } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { listen, UnlistenFn } from '@tauri-apps/api/event'
 import { Plus, Trash2, RotateCcw, Play, TerminalSquare, X } from 'lucide-react'
+import { useShallow } from 'zustand/react/shallow'
 import { useIDEStore } from '../../store/useIDEStore'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
@@ -46,6 +47,7 @@ const SingleTerminal: React.FC<SingleTerminalProps> = ({
   }, [currentDir])
 
   const isLight = theme === 'vs-light'
+  const initialIsLightRef = useRef(isLight)
 
   const executeCommand = useCallback(
     async (cmd: string) => {
@@ -93,12 +95,13 @@ const SingleTerminal: React.FC<SingleTerminalProps> = ({
   useEffect(() => {
     if (!containerRef.current) return
 
+    const initialLight = initialIsLightRef.current
     const term = new Terminal({
       theme: {
-        background: isLight ? '#ffffff' : '#181818',
-        foreground: isLight ? '#333333' : '#cccccc',
-        cursor: isLight ? '#007acc' : '#ffffff',
-        selectionBackground: isLight ? '#add6ff' : '#264f78',
+        background: initialLight ? '#ffffff' : '#181818',
+        foreground: initialLight ? '#333333' : '#cccccc',
+        cursor: initialLight ? '#007acc' : '#ffffff',
+        selectionBackground: initialLight ? '#add6ff' : '#264f78',
         black: '#000000',
         red: '#cd3131',
         green: '#0dbc79',
@@ -282,11 +285,7 @@ const SingleTerminal: React.FC<SingleTerminalProps> = ({
         historyIndex = -1
         savedCurrentLine = ''
         term.write('^C')
-        try {
-          invoke('kill_shell', { sessionId: id, session_id: id })
-        } catch {
-          // ignore
-        }
+        invoke('kill_shell', { sessionId: id, session_id: id }).catch(() => {})
         prompt()
       }
       // Ctrl+L (Clear screen but keep current buffer)
@@ -307,13 +306,19 @@ const SingleTerminal: React.FC<SingleTerminalProps> = ({
       }
     })
 
+    let disposed = false
+
     // Listen to streaming output
     listen<TerminalOutputPayload>('terminal-output', (event) => {
       if (event.payload.session_id === id) {
         term.write(event.payload.data)
       }
     }).then((unlisten) => {
-      unlistenRef.current.out = unlisten
+      if (disposed) {
+        unlisten()
+      } else {
+        unlistenRef.current.out = unlisten
+      }
     })
 
     listen<TerminalExitPayload>('terminal-exit', (event) => {
@@ -322,28 +327,47 @@ const SingleTerminal: React.FC<SingleTerminalProps> = ({
         useIDEStore.getState().refreshGitStatus()
       }
     }).then((unlisten) => {
-      unlistenRef.current.ex = unlisten
+      if (disposed) {
+        unlisten()
+      } else {
+        unlistenRef.current.ex = unlisten
+      }
     })
 
-    const handleResize = () => {
-      fitAddon.current?.fit()
+    const safeFit = () => {
+      if (containerRef.current && containerRef.current.clientWidth > 0 && containerRef.current.clientHeight > 0) {
+        try {
+          fitAddon.current?.fit()
+        } catch {
+          // ignore resize fit errors while hidden
+        }
+      }
     }
-    window.addEventListener('resize', handleResize)
+
+    const resizeObserver = new ResizeObserver(safeFit)
+    resizeObserver.observe(containerRef.current)
+    window.addEventListener('resize', safeFit)
 
     const currentUnlisten = unlistenRef.current
     return () => {
-      window.removeEventListener('resize', handleResize)
+      disposed = true
+      resizeObserver.disconnect()
+      window.removeEventListener('resize', safeFit)
       dataDisposable.dispose()
-      if (currentUnlisten.out) currentUnlisten.out()
-      if (currentUnlisten.ex) currentUnlisten.ex()
-      try {
-        invoke('kill_shell', { sessionId: id, session_id: id })
-      } catch {
-        // ignore
+      if (currentUnlisten.out) {
+        currentUnlisten.out()
+        currentUnlisten.out = null
       }
+      if (currentUnlisten.ex) {
+        currentUnlisten.ex()
+        currentUnlisten.ex = null
+      }
+      invoke('kill_shell', { sessionId: id, session_id: id }).catch(() => {})
       term.dispose()
+      termInstance.current = null
+      fitAddon.current = null
     }
-  }, [id, isLight])
+  }, [id])
 
   // Sync theme dynamically
   useEffect(() => {
@@ -367,12 +391,18 @@ const SingleTerminal: React.FC<SingleTerminalProps> = ({
 
   // Fit & focus when active
   useEffect(() => {
-    if (isActive) {
-      setTimeout(() => {
-        fitAddon.current?.fit()
-        termInstance.current?.focus()
-      }, 50)
-    }
+    if (!isActive) return
+    const timer = setTimeout(() => {
+      if (containerRef.current && containerRef.current.clientWidth > 0 && containerRef.current.clientHeight > 0) {
+        try {
+          fitAddon.current?.fit()
+        } catch {
+          // ignore
+        }
+      }
+      termInstance.current?.focus()
+    }, 50)
+    return () => clearTimeout(timer)
   }, [isActive])
 
   return (
@@ -394,26 +424,39 @@ export const MultiTerminalView: React.FC = () => {
     addTerminalSession,
     removeTerminalSession,
     setActiveTerminalId,
-    settings,
-  } = useIDEStore()
+    theme,
+    panelPosition,
+  } = useIDEStore(
+    useShallow((s) => ({
+      currentDir: s.currentDir,
+      pendingTerminalCommand: s.pendingTerminalCommand,
+      clearPendingTerminalCommand: s.clearPendingTerminalCommand,
+      terminalOpen: s.terminalOpen,
+      terminals: s.terminals,
+      activeTerminalId: s.activeTerminalId,
+      addTerminalSession: s.addTerminalSession,
+      removeTerminalSession: s.removeTerminalSession,
+      setActiveTerminalId: s.setActiveTerminalId,
+      theme: s.settings.theme,
+      panelPosition: s.settings.panelPosition,
+    }))
+  )
 
   const activeExecuteRef = useRef<((cmd: string) => void) | null>(null)
   const activeClearRef = useRef<(() => void) | null>(null)
 
   // Handle programmatic commands (e.g. from sidebar scripts)
   useEffect(() => {
-    if (pendingTerminalCommand) {
-      const cmd = pendingTerminalCommand
-      clearPendingTerminalCommand()
-      setTimeout(() => {
-        if (activeExecuteRef.current) {
-          activeExecuteRef.current(cmd)
-        }
-      }, 150)
-    }
+    if (!pendingTerminalCommand) return
+    const cmd = pendingTerminalCommand
+    clearPendingTerminalCommand()
+    const timer = setTimeout(() => {
+      activeExecuteRef.current?.(cmd)
+    }, 150)
+    return () => clearTimeout(timer)
   }, [pendingTerminalCommand, clearPendingTerminalCommand])
 
-  const isPanelRight = settings.panelPosition === 'right'
+  const isPanelRight = panelPosition === 'right'
 
   return (
     <div
@@ -505,7 +548,7 @@ export const MultiTerminalView: React.FC = () => {
               id={term.id}
               isActive={terminalOpen && term.id === activeTerminalId}
               currentDir={currentDir}
-              theme={settings.theme}
+              theme={theme}
               onExecuteRef={term.id === activeTerminalId ? activeExecuteRef : undefined}
               onClearRef={term.id === activeTerminalId ? activeClearRef : undefined}
             />

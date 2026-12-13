@@ -49,7 +49,7 @@ export const DocumentRibbon: React.FC<DocumentRibbonProps> = ({ editor, isDarkMo
     try {
       const cursor = editor.getTextCursorPosition()
       if (cursor && cursor.block) {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+         
         editor.updateBlock(cursor.block, { type, props: props || {} } as any)
       }
       setShowBlockPicker(false)
@@ -63,7 +63,7 @@ export const DocumentRibbon: React.FC<DocumentRibbonProps> = ({ editor, isDarkMo
     try {
       const cursor = editor.getTextCursorPosition()
       if (cursor && cursor.block) {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+         
         editor.insertBlocks([{ type: 'divider' } as any], cursor.block, 'after')
       }
       editor.focus()
@@ -76,7 +76,7 @@ export const DocumentRibbon: React.FC<DocumentRibbonProps> = ({ editor, isDarkMo
     try {
       const cursor = editor.getTextCursorPosition()
       if (cursor && cursor.block) {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+         
         const tableBlock: any = {
           type: 'table',
           content: {

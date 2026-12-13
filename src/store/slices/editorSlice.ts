@@ -53,7 +53,7 @@ export interface EditorSlice {
 
 export const createEditorSlice: StateCreator<FullIDEStore, [], [], EditorSlice> = (set, get) => ({
   splitEditorOpen: false,
-  splitRatio: 50,
+  splitRatio: 0.5,
   activePane: 1,
   pane1Files: [],
   pane1ActiveFile: null,
@@ -64,7 +64,7 @@ export const createEditorSlice: StateCreator<FullIDEStore, [], [], EditorSlice> 
   activeFile: null,
   closedTabsHistory: [],
 
-  setSplitRatio: (ratio) => set({ splitRatio: ratio }),
+  setSplitRatio: (ratio) => set({ splitRatio: Math.max(0.15, Math.min(0.85, ratio)) }),
   setActivePane: (pane) => set({ activePane: pane }),
   
   toggleSplitEditor: () => set((state) => ({ 
@@ -81,13 +81,15 @@ export const createEditorSlice: StateCreator<FullIDEStore, [], [], EditorSlice> 
 
   openFileInPane: (file, pane) => set((state) => {
     if (pane === 1) {
-      const exists = state.pane1Files.some(f => f.path === file.path)
-      const list = exists ? state.pane1Files : [...state.pane1Files, file]
-      return { pane1Files: list, pane1ActiveFile: file, openFiles: list, activeFile: file, activePane: 1 }
+      const existing = state.pane1Files.find(f => f.path === file.path)
+      const active = existing ?? file
+      const list = existing ? state.pane1Files : [...state.pane1Files, file]
+      return { pane1Files: list, pane1ActiveFile: active, openFiles: list, activeFile: active, activePane: 1 }
     } else {
-      const exists = state.pane2Files.some(f => f.path === file.path)
-      const list = exists ? state.pane2Files : [...state.pane2Files, file]
-      return { pane2Files: list, pane2ActiveFile: file, activePane: 2 }
+      const existing = state.pane2Files.find(f => f.path === file.path)
+      const active = existing ?? file
+      const list = existing ? state.pane2Files : [...state.pane2Files, file]
+      return { pane2Files: list, pane2ActiveFile: active, activePane: 2 }
     }
   }),
 
@@ -416,7 +418,12 @@ export const createEditorSlice: StateCreator<FullIDEStore, [], [], EditorSlice> 
 
   saveAllFiles: async () => {
     const allFiles = [...get().pane1Files, ...get().pane2Files]
-    const dirtyFiles = allFiles.filter(f => f.isDirty)
+    const seen = new Set<string>()
+    const dirtyFiles = allFiles.filter((f) => {
+      if (!f.isDirty || seen.has(f.path)) return false
+      seen.add(f.path)
+      return true
+    })
     for (const file of dirtyFiles) {
       await get().saveFile(file.path)
     }

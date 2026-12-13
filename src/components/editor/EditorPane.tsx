@@ -1,4 +1,5 @@
 import React, { useRef, useState, useEffect } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { useIDEStore } from '@/store/useIDEStore'
 import { SinglePane } from './components/SinglePane'
 
@@ -12,8 +13,20 @@ export const EditorPane: React.FC = () => {
     pane1ActiveFile,
     pane2Files,
     pane2ActiveFile,
-    settings,
-  } = useIDEStore()
+    splitDirection,
+  } = useIDEStore(
+    useShallow((s) => ({
+      splitEditorOpen: s.splitEditorOpen,
+      splitRatio: s.splitRatio,
+      setSplitRatio: s.setSplitRatio,
+      activePane: s.activePane,
+      pane1Files: s.pane1Files,
+      pane1ActiveFile: s.pane1ActiveFile,
+      pane2Files: s.pane2Files,
+      pane2ActiveFile: s.pane2ActiveFile,
+      splitDirection: s.settings.splitDirection,
+    }))
+  )
 
   const containerRef = useRef<HTMLDivElement>(null)
   const isDraggingRef = useRef(false)
@@ -28,7 +41,7 @@ export const EditorPane: React.FC = () => {
     return () => window.removeEventListener('resize', checkMobile)
   }, [])
 
-  const isHorizontal = isMobile || settings.splitDirection === 'horizontal'
+  const isHorizontal = isMobile || splitDirection === 'horizontal'
 
   const handleSplitMouseDown = (e: React.MouseEvent) => {
     e.preventDefault()

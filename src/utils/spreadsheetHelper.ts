@@ -5,7 +5,7 @@ import { safeInvoke } from './tauriBridge'
 export interface FortuneCell {
   r: number
   c: number
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+   
   v: any
 }
 
@@ -17,11 +17,11 @@ export interface FortuneSheetData {
   row?: number
   column?: number
   celldata?: FortuneCell[]
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+   
   data?: any[][]
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+   
   config?: any
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+   
   calcChain?: any[]
 }
 
